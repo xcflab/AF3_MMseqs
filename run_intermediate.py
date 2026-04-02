@@ -144,13 +144,23 @@ _MMSEQS2_MODE = flags.DEFINE_enum(
     'mode',
     default='normal',
     enum_values=['normal', 'fast'],
-    help=(
-        "MMseqs2 pipeline mode. 'normal' uses the original full pipeline; "
-        "'fast' uses a simplified pipeline (createdb+search+result2msa+unpackdb). "
-        "Note: If you use 'normal' mode, you MUST build databases with "
-        "AF3_MMseqs_modified/database_pipeline/MMseqs_createDB_normal.sh. "
-        "If you use 'fast' mode, both normal/fast DB build scripts are compatible, "
-        "and MMseqs_createDB_fast.sh is much faster to build."
+        help=(
+            "MMseqs2 pipeline mode. 'normal' uses the original full pipeline; "
+            "'fast' uses a simplified pipeline (createdb+search+result2msa+unpackdb). "
+            "Note: If you use 'normal' mode, you MUST build databases with "
+            "AF3_MMseqs/database_pipeline/MMseqs_createDB_normal.sh. "
+            "If you use 'fast' mode, both normal/fast DB build scripts are compatible, "
+            "and MMseqs_createDB_fast.sh is much faster to build."
+        ),
+    )
+
+_LIGAND_MODE = flags.DEFINE_bool(
+    'ligand',
+    False,
+    (
+        'Enable ligand mode in the wrapper (run inference with and without ligands). '
+        'This flag is accepted for compatibility with run_af3_mmseqs.py and is not '
+        'used directly inside run_intermediate.py.'
     ),
 )
 
