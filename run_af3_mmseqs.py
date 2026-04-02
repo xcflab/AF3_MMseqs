@@ -35,6 +35,16 @@ def parse_arguments():
     parser.add_argument("--output_dir", required=True, help="Path to the output directory.")
     parser.add_argument("--run_inference", type=str2bool, default=True, help="Whether to run inference process.")
     parser.add_argument("--run_data_pipeline", type=str2bool, default=True, help="Whether to run MSA search process.")
+    parser.add_argument(
+        "--ligand",
+        action="store_true",
+        help=(
+            "Enable ligand mode for inputs containing ligands: run inference twice "
+            "(with ligands, then without ligands) and produce two output folders "
+            "(*_with_ligands and *_without_ligands). If not set, each input produces "
+            "a single output (default behavior)."
+        ),
+    )
     parser.add_argument("--mmseqs2_binary_path", required=True, help="MMseqs2 binary path, used for protein MSA search.")
     parser.add_argument("--mmseqs2_n_cpu", default=16, type=int, help="Number of CPUs to use for MMseqs2. Default to 16.")
     parser.add_argument(
@@ -131,6 +141,12 @@ def load_json_objects(file_path):
         data = json.load(file)
     return data if isinstance(data, list) else [data]
 
+def sanitise_name(name: str) -> str:
+    """Matches alphafold3.common.folding_input.Input.sanitised_name()."""
+    lower_spaceless_name = str(name).lower().replace(" ", "_")
+    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789_-." )
+    return "".join([c for c in lower_spaceless_name if c in allowed])
+
 def iter_input_json_files(input_dir: str) -> list[str]:
     """Returns sorted JSON files under input_dir, excluding *_data.json."""
     all_files = []
@@ -215,6 +231,7 @@ def main():
     output_dir = args.output_dir
     run_data_pipeline = args.run_data_pipeline
     run_inference = args.run_inference
+    ligand_mode = args.ligand
     mmseqs2_binary_path = args.mmseqs2_binary_path
     mmseqs2_n_cpu = args.mmseqs2_n_cpu
     mode = args.mode
@@ -254,14 +271,26 @@ def main():
     ligand_jobs: list[dict] = []
     for job in jobs:
         name = job["name"]
-        output_dir_check = os.path.join(output_dir, name)
-        output_lower_dir_check = os.path.join(output_dir, name.lower())
-        if os.path.isdir(output_dir_check) or os.path.isdir(output_lower_dir_check) or is_in_processing(processing_file, name):
+        base_name = sanitise_name(name)
+        output_legacy_dir_check = os.path.join(output_dir, name)
+        output_legacy_lower_dir_check = os.path.join(output_dir, str(name).lower())
+        output_base_dir_check = os.path.join(output_dir, base_name)
+        output_with_ligands_dir_check = os.path.join(output_dir, f"{base_name}_with_ligands")
+        output_without_ligands_dir_check = os.path.join(output_dir, f"{base_name}_without_ligands")
+
+        already_done = (
+            os.path.isdir(output_base_dir_check)
+            or os.path.isdir(output_with_ligands_dir_check)
+            or os.path.isdir(output_without_ligands_dir_check)
+            or os.path.isdir(output_legacy_dir_check)
+            or os.path.isdir(output_legacy_lower_dir_check)
+        )
+        if already_done or is_in_processing(processing_file, name):
             print(f"A model has already been generated for {name}")
             continue
         sequences = job.get("sequences", [])
         contains_ligand = any("ligand" in seq for seq in sequences)
-        if contains_ligand:
+        if ligand_mode and contains_ligand:
             ligand_jobs.append(job)
         runnable_jobs.append(job)
 
@@ -298,6 +327,8 @@ def main():
             num_diffusion_samples=num_diffusion_samples,
             mode=mode,
         )
+        if ligand_mode:
+            cmd.append("--ligand")
 
         try:
             for job in runnable_jobs:
@@ -316,6 +347,8 @@ def main():
     for individual_json in ligand_jobs:
         new_temp_file_path = None
         protein_id = individual_json["name"]
+        base_name = sanitise_name(protein_id)
+        without_base_name = sanitise_name(f"{protein_id}_without_ligands")
         sequences = individual_json.get("sequences", [])
         contains_ligand = any("ligand" in seq for seq in sequences)
         if not contains_ligand:
@@ -324,8 +357,8 @@ def main():
             continue
 
         try:
-            protein_folder = os.path.join(output_dir, protein_id.lower())
-            data_json_path = os.path.join(protein_folder, f"{protein_id.lower()}_data.json")
+            protein_folder = os.path.join(output_dir, base_name)
+            data_json_path = os.path.join(protein_folder, f"{base_name}_data.json")
             if not os.path.exists(data_json_path):
                 continue
 
@@ -333,6 +366,7 @@ def main():
                 new_json = json.load(data_file)
 
             new_json["name"] = f"{new_json['name']}_without_ligands"
+            without_base_name = sanitise_name(new_json["name"]) or without_base_name
             new_sequences = [seq for seq in new_json.get("sequences", []) if "ligand" not in seq]
             new_json["sequences"] = new_sequences
 
@@ -348,7 +382,9 @@ def main():
                 model_dir=model_dir,
                 db_dir=db_dir,
                 output_dir=output_dir,
-                run_data_pipeline=run_data_pipeline,
+                # The secondary run starts from the already-generated *_data.json
+                # (data pipeline outputs). Do not re-run the data pipeline.
+                run_data_pipeline=False,
                 run_inference=run_inference,
                 mmseqs2_binary_path=mmseqs2_binary_path,
                 mmseqs2_n_cpu=mmseqs2_n_cpu,
@@ -360,6 +396,7 @@ def main():
                 num_diffusion_samples=num_diffusion_samples,
                 mode=mode,
             )
+            second_cmd.append("--ligand")
             subprocess.run(second_cmd, check=True, cwd=script_dir, env=child_env)
             os.remove(new_temp_file_path)
 
@@ -371,10 +408,13 @@ def main():
 
         # Compare ranking scores and rename/copy folders (same behavior as original).
         try:
-            protein_folder = os.path.join(output_dir, protein_id.lower())
-            protein_summary_path = os.path.join(protein_folder, f"{protein_id.lower()}_summary_confidences.json")
-            without_ligand_folder = os.path.join(output_dir, f"{protein_id.lower()}_without_ligands")
-            without_ligand_summary_path = os.path.join(without_ligand_folder, f"{protein_id.lower()}_without_ligands_summary_confidences.json")
+            protein_folder = os.path.join(output_dir, base_name)
+            protein_summary_path = os.path.join(protein_folder, f"{base_name}_summary_confidences.json")
+            without_ligand_folder = os.path.join(output_dir, without_base_name)
+            without_ligand_summary_path = os.path.join(
+                without_ligand_folder,
+                f"{without_base_name}_summary_confidences.json",
+            )
 
             with open(protein_summary_path, "r") as f:
                 protein_summary = json.load(f)
@@ -386,14 +426,14 @@ def main():
             without_ligand_ranking_score = without_ligand_summary.get("ranking_score", -1)
             print(f"Without ligands score: {without_ligand_ranking_score}")
 
-            with_ligand_folder = os.path.join(output_dir, f"{protein_id.lower()}_with_ligands")
+            with_ligand_folder = os.path.join(output_dir, f"{base_name}_with_ligands")
             os.makedirs(with_ligand_folder, exist_ok=True)
 
             for file in os.listdir(protein_folder):
                 old_path = os.path.join(protein_folder, file)
                 if os.path.isfile(old_path):
-                    if protein_id.lower() in file:
-                        new_file = file.replace(protein_id.lower(), f"{protein_id.lower()}_with_ligands")
+                    if base_name in file:
+                        new_file = file.replace(base_name, f"{base_name}_with_ligands")
                     else:
                         new_file = file
                     new_path = os.path.join(with_ligand_folder, new_file)
