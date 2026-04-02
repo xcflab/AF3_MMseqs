@@ -171,6 +171,7 @@ export CUDA_VISIBLE_DEVICES=4
 - `--run_data_pipeline`: run MSA/template search (default: `true`)
 - `--run_inference`: run structure prediction (default: `true`)
 - `--num_diffusion_samples`: number of diffusion samples per seed (default: `5`)
+- `--ligand`: if set, inputs containing ligands are run **twice** (with ligands and without ligands), producing two output folders: `*_with_ligands` and `*_without_ligands`. If not set, each input produces a single output (default).
 
 ### Model / databases / tools
 
@@ -241,4 +242,3 @@ See `example_scripts/` for runnable command templates.
 - [AF3_mmseqs2 from biocheming](https://github.com/biocheming/AF3_mmseqs2): For inital idea
 
 ---
-
